@@ -33,17 +33,22 @@ def main():
     #    then clip upward outliers only (transits are downward).
     cadence = np.nanmedian(np.diff(lc.time.value))
     window = int(1.0 / cadence) | 1
-    flat = lc.flatten(window_length=window).remove_outliers(sigma_upper=4, sigma_lower=np.inf)
-    flat = flat.bin(time_bin_size=10 / 1440)  # 10-min bins: faster BLS, no loss for >1 h transits
-    flat = flat.remove_nans()
-
-    # 3. BLS search.
-    t, y = flat.time.value, flat.flux.value
-    bls = BoxLeastSquares(t, y)
     durations = np.array([0.04, 0.06, 0.08, 0.12, 0.16, 0.2])
-    periods = bls.autoperiod(durations, minimum_period=0.5, maximum_period=15, frequency_factor=1.0)
-    res = bls.power(periods, durations)
-    i = np.argmax(res.power)
+
+    def flatten_and_search(mask=None):
+        flat = lc.flatten(window_length=window, mask=mask)
+        flat = flat.remove_outliers(sigma_upper=4, sigma_lower=np.inf)
+        flat = flat.bin(time_bin_size=10 / 1440).remove_nans()  # 10-min bins: faster BLS
+        bls = BoxLeastSquares(flat.time.value, flat.flux.value)
+        periods = bls.autoperiod(durations, minimum_period=0.5, maximum_period=15, frequency_factor=1.0)
+        res = bls.power(periods, durations)
+        return flat, bls, res, np.argmax(res.power)
+
+    # 3. BLS search, twice: the first pass locates transits; the second re-flattens
+    #    with them masked so the filter can't "eat" part of the transit depth.
+    flat, bls, res, i = flatten_and_search()
+    in_transit = bls.transit_mask(lc.time.value, res.period[i], 1.5 * res.duration[i], res.transit_time[i])
+    flat, bls, res, i = flatten_and_search(mask=in_transit)
     P, t0, dur, depth = res.period[i], res.transit_time[i], res.duration[i], res.depth[i]
     print(f"Best period {P:.5f} d, t0 {t0:.4f}, duration {dur*24:.2f} h, depth {depth*1e6:.0f} ppm")
 
