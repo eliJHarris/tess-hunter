@@ -1,0 +1,13 @@
+# Downloaded light curves and catalog caches: large and re-downloadable
+data/
+
+# Run outputs (plots/CSVs) are regenerable; keep only the folder
+results/*
+!results/.gitkeep
+
+# Python / Jupyter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+*.egg-info/
+.venv/
