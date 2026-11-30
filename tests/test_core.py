@@ -1,0 +1,62 @@
+"""Offline tests: run with  python -m pytest tests/  (no internet needed)."""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import lightkurve as lk  # noqa: E402
+
+from tess_hunter import crossmatch  # noqa: E402
+from tess_hunter.search import find_signals  # noqa: E402
+from tess_hunter.vetting import trapezoid, vet  # noqa: E402
+
+
+def synthetic_lc(period=2.7, t0=1.3, depth=0.003, t14=0.10, noise=0.001, days=27, seed=0,
+                 secondary=0.0):
+    """One TESS-like sector at 10-min cadence: slow stellar wobble + noise + a transit."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(0, days, 10 / 1440) + 2000.0
+    phase = (t - (2000 + t0) + 0.5 * period) % period - 0.5 * period
+    flux = trapezoid(phase, depth, t14, 0.15)
+    if secondary:
+        phase2 = (t - (2000 + t0 + period / 2) + 0.5 * period) % period - 0.5 * period
+        flux *= trapezoid(phase2, secondary, t14, 0.15)
+    flux *= 1 + 0.004 * np.sin(2 * np.pi * t / 5.3)   # starspot-like variability
+    flux += rng.normal(0, noise, t.size)
+    return lk.LightCurve(time=t, flux=flux, flux_err=np.full(t.size, noise))
+
+
+def test_recovers_injected_planet():
+    sig = find_signals(synthetic_lc(), max_signals=1)[0]
+    assert abs(sig.period - 2.7) / 2.7 < 0.002
+    assert abs(sig.depth - 0.003) / 0.003 < 0.25     # box depth is a bit below max depth
+    v = vet(sig, {"rad": 0.5})
+    assert v["shape"] == "U"
+    assert not {"odd_even_mismatch", "secondary_eclipse", "v_shaped"} & set(v["flags"])
+
+
+def test_flags_secondary_eclipse():
+    sig = find_signals(synthetic_lc(depth=0.01, secondary=0.003), max_signals=1)[0]
+    assert "secondary_eclipse" in vet(sig)["flags"]
+
+
+def _known():
+    return pd.DataFrame({
+        "tic_id": [100, 200], "name": ["TOI-1.01", "Planet b"], "period": [3.0, 10.0],
+        "ra": [10.0, 50.0], "dec": [20.0, -30.0], "disposition": ["PC", "CONFIRMED"],
+        "source": ["ExoFOP-TOI", "NASA-Archive"],
+    })
+
+
+def test_crossmatch_statuses():
+    k = _known()
+    assert crossmatch.match_signal(100, 3.01, known=k)["status"] == "known"
+    m = crossmatch.match_signal(100, 6.0, known=k)       # 2x alias
+    assert m["status"] == "known" and m["match_ratio"] == 2
+    assert crossmatch.match_signal(100, 4.4, known=k)["status"] == "new_in_known_system"
+    # A different star 20" from TOI-1.01 with the same period: light leaking between pixels.
+    assert crossmatch.match_signal(999, 3.0, ra=10.0, dec=20.0 + 20 / 3600, known=k)["status"] == "known_nearby"
+    assert crossmatch.match_signal(999, 3.0, ra=80.0, dec=0.0, known=k)["status"] == "new"

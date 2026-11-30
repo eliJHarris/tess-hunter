@@ -1,70 +1,85 @@
-"""Starter: download a TESS light curve, flatten it, run BLS, save plots.
+"""Command-line entry point for tess_hunter.
 
-Usage:
-    python src/find_transits.py "WASP-126" --max-sectors 3
+  python src/find_transits.py single "WASP-126" --max-sectors 3
+  python src/find_transits.py batch targets/first_200.csv --out results/run1
+  python src/find_transits.py targets --n 200 --out targets/first_200.csv
+  python src/find_transits.py review results/run1/summary.csv
 """
 import argparse
+import sys
+import warnings
 from pathlib import Path
 
-import lightkurve as lk
-import matplotlib
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import numpy as np
-from astropy.timeseries import BoxLeastSquares
+from tess_hunter.paths import RESULTS, TARGETS  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[1]
+warnings.filterwarnings("ignore", module="lightkurve")
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("target")
-    ap.add_argument("--max-sectors", type=int, default=3)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--max-sectors", type=int, default=None,
+                        help="limit sectors per star (BLS cost grows with baseline)")
+    common.add_argument("--max-signals", type=int, default=3)
+    common.add_argument("--min-snr", type=float, default=7.0)
+    common.add_argument("--no-plots", action="store_true")
+
+    s = sub.add_parser("single", parents=[common], help="process one star")
+    s.add_argument("target", help='name or TIC ID, e.g. "WASP-126" or 25155310')
+    s.add_argument("--out", default=str(RESULTS / "single"))
+
+    b = sub.add_parser("batch", parents=[common], help="process a CSV of TIC IDs")
+    b.add_argument("csv")
+    b.add_argument("--out", default=str(RESULTS / "batch"))
+    b.add_argument("--no-resume", action="store_true")
+
+    t = sub.add_parser("targets", help="build a target list of underexplored stars")
+    t.add_argument("--n", type=int, default=200)
+    t.add_argument("--out", default=str(TARGETS / "first_200.csv"))
+    t.add_argument("--max-sectors", type=int, default=3)
+
+    r = sub.add_parser("review", help="list new candidates worth a look in a summary")
+    r.add_argument("summary")
+
     args = ap.parse_args()
+    kw = dict(max_sectors=getattr(args, "max_sectors", None), max_signals=getattr(args, "max_signals", 3),
+              min_snr=getattr(args, "min_snr", 7.0), plot=not getattr(args, "no_plots", False))
 
-    # 1. Download: SPOC 2-minute cadence light curves (PDCSAP flux).
-    search = lk.search_lightcurve(args.target, mission="TESS", author="SPOC", exptime=120)
-    print(search)
-    lcs = search[: args.max_sectors].download_all(download_dir=str(ROOT / "data"))
-    lc = lcs.stitch().remove_nans()
+    if args.cmd == "single":
+        import pandas as pd
+        from tess_hunter.pipeline import process_target
 
-    # 2. Flatten: remove stellar variability with a ~1 day sliding filter,
-    #    then clip upward outliers only (transits are downward).
-    cadence = np.nanmedian(np.diff(lc.time.value))
-    window = int(1.0 / cadence) | 1
-    durations = np.array([0.04, 0.06, 0.08, 0.12, 0.16, 0.2])
+        rows = process_target(args.target, args.out, **kw)
+        cols = ["signal", "status", "period_d", "duration_h", "depth_ppm", "snr", "n_transits",
+                "odd_even_sigma", "secondary_sigma", "shape", "rp_earth", "flags", "match_name"]
+        with pd.option_context("display.width", 200, "display.max_columns", 20):
+            print(pd.DataFrame(rows)[cols].round(3).to_string(index=False))
+        print(f"Plots in {Path(args.out) / 'plots'}")
+    elif args.cmd == "batch":
+        from tess_hunter.pipeline import interesting, run_batch
 
-    def flatten_and_search(mask=None):
-        flat = lc.flatten(window_length=window, mask=mask)
-        flat = flat.remove_outliers(sigma_upper=4, sigma_lower=np.inf)
-        flat = flat.bin(time_bin_size=10 / 1440).remove_nans()  # 10-min bins: faster BLS
-        bls = BoxLeastSquares(flat.time.value, flat.flux.value)
-        periods = bls.autoperiod(durations, minimum_period=0.5, maximum_period=15, frequency_factor=1.0)
-        res = bls.power(periods, durations)
-        return flat, bls, res, np.argmax(res.power)
+        df = run_batch(args.csv, args.out, resume=not args.no_resume, **kw)
+        print(f"\n{df['target'].nunique()} targets, {(df['status'] == 'error').sum()} errors; "
+              f"summary: {Path(args.out) / 'summary.csv'}")
+        print(f"{len(interesting(df))} new candidates pass basic vetting (run 'review' to list them)")
+    elif args.cmd == "targets":
+        from tess_hunter.targets import build_target_list
 
-    # 3. BLS search, twice: the first pass locates transits; the second re-flattens
-    #    with them masked so the filter can't "eat" part of the transit depth.
-    flat, bls, res, i = flatten_and_search()
-    in_transit = bls.transit_mask(lc.time.value, res.period[i], 1.5 * res.duration[i], res.transit_time[i])
-    flat, bls, res, i = flatten_and_search(mask=in_transit)
-    P, t0, dur, depth = res.period[i], res.transit_time[i], res.duration[i], res.depth[i]
-    print(f"Best period {P:.5f} d, t0 {t0:.4f}, duration {dur*24:.2f} h, depth {depth*1e6:.0f} ppm")
+        df = build_target_list(n=args.n, max_sectors=args.max_sectors, out=args.out)
+        print(df.head(10).to_string(index=False))
+        print(f"... {len(df)} targets written to {args.out}")
+    elif args.cmd == "review":
+        import pandas as pd
+        from tess_hunter.pipeline import interesting
 
-    # 4. Plots.
-    out = ROOT / "results" / args.target.replace(" ", "_")
-    out.mkdir(parents=True, exist_ok=True)
-    fig, ax = plt.subplots(3, 1, figsize=(10, 10))
-    flat.plot(ax=ax[0], marker=".", lw=0, ms=2)
-    ax[1].plot(res.period, res.power, lw=0.5)
-    ax[1].set_xlabel("Period [d]")
-    folded = flat.fold(period=P, epoch_time=t0)
-    folded.scatter(ax=ax[2], s=2)
-    ax[2].set_xlim(-3 * dur, 3 * dur)
-    fig.tight_layout()
-    fig.savefig(out / "diagnostics.png", dpi=120)
-    print("Saved", out / "diagnostics.png")
+        df = interesting(pd.read_csv(args.summary))
+        cols = ["target", "signal", "status", "period_d", "depth_ppm", "snr", "n_transits", "shape",
+                "rp_earth", "flags"]
+        print(df[cols].to_string(index=False) if len(df) else "No new candidates passing vetting.")
 
 
 if __name__ == "__main__":
