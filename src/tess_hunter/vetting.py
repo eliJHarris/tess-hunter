@@ -30,11 +30,34 @@ R_JUP_IN_R_EARTH = 11.21
 ODD_EVEN_SIGMA = 3.0
 SECONDARY_SIGMA = 3.0
 VARIABILITY_RATIO = 3.0  # raw scatter / flattened scatter, at the same cadence
+DURATION_FACTOR = 2.0   # observed box may exceed the physical maximum by this much
 MAX_NOISE = 0.01         # 1% per-bin scatter: data quality too poor to trust
 MIN_SDE = 7.0           # periodogram peak must stand clear of the periodogram's own noise
 SHAPE_MIN_SNR = 12.0     # below this a shape fit is mostly noise
 V_SHAPE_FLAT_FRACTION = 0.2
 U_SHAPE_FLAT_FRACTION = 0.4
+
+
+def max_transit_duration(period_d, rstar, mstar=None):
+    """Longest possible transit (central, circular orbit), in days.
+
+    Kepler's third law gives the orbit size: a^3 = G M P^2 / 4 pi^2, i.e.
+    a [R_sun] = 215 * (M [M_sun] * (P [yr])^2)^(1/3). The planet crosses the
+    full stellar diameter in at most T = (P / pi) * arcsin(R_star / a).
+    For M dwarfs mass ~ radius in solar units, a fair fallback when mass is unknown.
+    """
+    mstar = mstar or rstar
+    a = 215.0 * (mstar * (period_d / 365.25) ** 2) ** (1 / 3)
+    return period_d / np.pi * np.arcsin(np.minimum(1.0, 1.1 * rstar / a))  # 1.1: allow for planet size
+
+
+def duration_too_long(duration_d, period_d, rstar, mstar=None, shortest_trial=0.03):
+    """True if a box this long can't be a transit. BLS durations come from a coarse
+    grid, so never flag a duration that is the shortest trial available."""
+    if not rstar or not np.isfinite(rstar):
+        return False
+    limit = max(DURATION_FACTOR * max_transit_duration(period_d, rstar, mstar), 1.01 * shortest_trial)
+    return duration_d > limit
 
 
 def trapezoid(t, depth, t14, ingress_frac, dt=0.0, exposure=0.0):
@@ -102,6 +125,9 @@ def vet(signal, star=None, raw_lc=None):
     noise = robust_std(values(signal.flat.flux))
     if noise > MAX_NOISE:
         flags.append("very_noisy")
+
+    if duration_too_long(signal.duration, signal.period, star.get("rad"), star.get("mass")):
+        flags.append("duration_too_long")
 
     if signal.sde < MIN_SDE:
         flags.append("low_sde")

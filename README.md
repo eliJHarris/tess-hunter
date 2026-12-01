@@ -94,7 +94,8 @@ notebooks/                exploration
 
 `review` hides `known*` signals and anything with `odd_even_mismatch`,
 `secondary_eclipse`, `v_shaped`, `too_large_for_planet`, `partial_transits`,
-`fewer_than_3_transits`, `low_sde` (SDE < 7) or `very_noisy`, and any period that
+`fewer_than_3_transits`, `low_sde` (SDE < 7), `very_noisy` or `duration_too_long`
+(longer than 2x the maximum Kepler's third law allows for that period and star), and any period that
 appears in 3+ different stars of the same batch (instrumental systematics are
 shared by all stars; planets aren't).
 

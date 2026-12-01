@@ -11,7 +11,7 @@ from . import crossmatch
 from .download import download, normalize_target, seed_star_info, star_info
 from .plotting import diagnostic_sheet
 from .search import find_signals
-from .vetting import vet
+from .vetting import duration_too_long, vet
 
 SUMMARY_COLUMNS = [
     "target", "tic_id", "signal", "status", "period_d", "t0_btjd", "duration_h", "depth_ppm",
@@ -110,7 +110,8 @@ def run_batch(csv_path, out_dir, resume=True, **kw):
 
 
 HARD_FLAGS = ("odd_even_mismatch", "secondary_eclipse", "v_shaped", "too_large_for_planet",
-              "partial_transits", "fewer_than_3_transits", "low_sde", "very_noisy")
+              "partial_transits", "fewer_than_3_transits", "low_sde", "very_noisy",
+              "duration_too_long")
 
 
 RECURRING_TOL = 0.005
@@ -139,6 +140,13 @@ def add_recurrence(summary):
 def interesting(summary, min_snr=7.0, hard_flags=HARD_FLAGS):
     """New signals worth eyeballing: not known, decent SNR, no hard red flags."""
     summary = add_recurrence(summary)
+    # Recompute physics checks from the table, so older summaries benefit from new rules.
+    if {"duration_h", "rstar"} <= set(summary.columns):
+        too_long = [duration_too_long(d / 24, p, r) for d, p, r in
+                    zip(summary["duration_h"], summary["period_d"], summary["rstar"])]
+        summary["flags"] = [(f if isinstance(f, str) and f else "") + (";duration_too_long" if t else "")
+                            for f, t in zip(summary["flags"], too_long)]
+        summary["flags"] = summary["flags"].str.strip(";")
     df = summary[summary["status"].isin(["new", "new_in_known_system"])].copy()
     df = df[df["n_stars_same_period"] < RECURRING_MIN_STARS]
     df = df[df["snr"] >= min_snr]

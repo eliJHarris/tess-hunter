@@ -81,3 +81,13 @@ def test_recurring_period_is_excluded():
     rows.append({**base, "target": "TIC 99", "period_d": 5.0})
     out = interesting(pd.DataFrame(rows))
     assert list(out["target"]) == ["TIC 99"]
+
+
+def test_duration_physics():
+    from tess_hunter.vetting import duration_too_long, max_transit_duration
+    # Earth around the Sun: ~13 h maximum.
+    assert 0.5 < max_transit_duration(365.25, 1.0, 1.0) < 0.6
+    # 0.9-day period around a 0.3 R_sun M dwarf: a 6.7-hour box is impossible...
+    assert duration_too_long(0.28, 0.9, 0.3)
+    # ...but the ~1.1-hour transit Kepler's law predicts at 2.6 days is fine.
+    assert not duration_too_long(0.045, 2.634, 0.3)
