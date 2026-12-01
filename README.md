@@ -50,7 +50,16 @@ python src/find_transits.py batch targets/first_200.csv --out results/run1
 
 # List new signals that survive vetting
 python src/find_transits.py review results/run1/summary.csv
+
+# Pixel-level blend check for one signal (centroid shift + difference image)
+python src/find_transits.py pixels results/run1/summary.csv "TIC 91231965" --sectors 27 67
 ```
+
+The pixel check asks whether the dip is really on your star. A TESS pixel is
+21" wide, so a faint eclipsing binary nearby can mimic a planet. It measures
+where light goes missing (centroid shift and difference image) and lists the
+neighbors bright enough to cause the depth at all. It can't rule out companions
+closer than ~10"; that needs Gaia RUWE and high-resolution imaging.
 
 Outputs: `results/<run>/summary.csv` (one row per signal),
 `results/<run>/plots/*.png` (one diagnostic sheet per signal),
@@ -68,6 +77,7 @@ src/tess_hunter/
   crossmatch.py           ExoFOP TOI list + NASA Exoplanet Archive matching
   plotting.py             diagnostic sheet
   pipeline.py             process_target(), run_batch(), interesting()
+  pixels.py               pixel-level vetting from TESScut cutouts
   targets.py              target-list builder
 tests/                    offline tests with synthetic transits
 targets/                  target lists (CSV, committed)
@@ -140,5 +150,6 @@ candidates.
   of ~2000 bins with batch size 64; use mixed precision (`torch.autocast`).
   Watch out for label noise (PC is not a label) and leakage (split by star).
 - [ ] Per-transit plots and a sector-by-sector consistency check.
-- [ ] Centroid-shift test from target pixel files.
+- [ ] Gaia DR3 RUWE check for unresolved companions (archive was down 2026-12-01).
+- [ ] Positive-control calibration of `pixels` on an on-target planet (WASP-126 cutouts timed out).
 - [ ] Notebook walking through one star step by step.

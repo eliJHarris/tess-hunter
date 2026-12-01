@@ -4,6 +4,7 @@
   python src/find_transits.py batch targets/first_200.csv --out results/run1
   python src/find_transits.py targets --n 200 --out targets/first_200.csv
   python src/find_transits.py review results/run1/summary.csv
+  python src/find_transits.py pixels results/run1/summary.csv "TIC 91231965" --sectors 27 67
 """
 import argparse
 import sys
@@ -45,6 +46,13 @@ def main():
     r = sub.add_parser("review", help="list new candidates worth a look in a summary")
     r.add_argument("summary")
 
+    px = sub.add_parser("pixels", help="pixel-level blend check (centroid + difference image) for one signal")
+    px.add_argument("summary", help="summary.csv containing the signal")
+    px.add_argument("target", help='e.g. "TIC 91231965"')
+    px.add_argument("--signal", type=int, default=1)
+    px.add_argument("--sectors", type=int, nargs="*", default=None, help="default: all FFI sectors")
+    px.add_argument("--out", default=str(RESULTS / "pixels"))
+
     args = ap.parse_args()
     kw = dict(max_sectors=getattr(args, "max_sectors", None), max_signals=getattr(args, "max_signals", 3),
               min_snr=getattr(args, "min_snr", 7.0), plot=not getattr(args, "no_plots", False))
@@ -80,6 +88,23 @@ def main():
         cols = ["target", "signal", "status", "period_d", "depth_ppm", "snr", "sde", "n_transits", "shape",
                 "rp_earth", "noise_ppm", "flags"]
         print(df[cols].to_string(index=False) if len(df) else "No new candidates passing vetting.")
+
+    elif args.cmd == "pixels":
+        import pandas as pd
+        from tess_hunter import pixels
+        from tess_hunter.download import normalize_target
+
+        df = pd.read_csv(args.summary)
+        row = df[(df["target"] == normalize_target(args.target)) & (df["signal"] == args.signal)].iloc[0]
+        results, suspects, dm_max = pixels.pixel_vet(
+            int(row["tic_id"]), row["period_d"], row["t0_btjd"], row["duration_h"] / 24, row["depth_ppm"] / 1e6,
+            sectors=args.sectors, out_dir=args.out)
+        print(pixels.summarise(results, dm_max))
+        if suspects is not None and len(suspects):
+            print("\nNeighbours within 3 px bright enough to cause the dip:")
+            print(suspects[["tic_id", "Tmag", "dist_to_target_px"]].round(2).to_string(index=False))
+        pixels.save_json(results, Path(args.out) / f"TIC_{int(row['tic_id'])}_pixels.json")
+        print(f"Sheets in {args.out}")
 
 
 if __name__ == "__main__":

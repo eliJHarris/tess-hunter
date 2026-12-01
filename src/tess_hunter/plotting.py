@@ -118,3 +118,71 @@ def diagnostic_sheet(raw_lc, signal, vet, star, title, path):
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, dpi=110, bbox_inches="tight")
     plt.close(fig)
+
+
+def _mark_stars(ax, r, dm_max, tmag_target):
+    nb = r["neighbours"]
+    ny, nx = r["mean_image"].shape
+    inside = (nb["col"].between(-0.5, nx - 0.5)) & (nb["row"].between(-0.5, ny - 0.5))
+    nb = nb[inside]
+    culprits = nb["could_cause_depth"] & (nb["dist_to_target_px"] > 0.05)
+    size = np.clip(80 - 8 * (nb["Tmag"] - tmag_target), 8, 80)
+    ax.scatter(nb.loc[~culprits, "col"], nb.loc[~culprits, "row"], s=size[~culprits], facecolors="none",
+               edgecolors=MUTED, lw=0.8, label="too faint to cause dip")
+    ax.scatter(nb.loc[culprits, "col"], nb.loc[culprits, "row"], s=size[culprits], facecolors="none",
+               edgecolors=SERIES_2, lw=1.4, label=f"could cause dip (dTmag < {dm_max:.1f})")
+    tx, ty = r["target_xy"]
+    ax.plot(tx, ty, "*", ms=14, color=SERIES_1, mec="white", mew=0.8, label="target")
+
+
+def _outline(ax, mask):
+    for (y, x) in zip(*np.where(mask)):
+        for dy, dx, seg in ((-1, 0, [(x - .5, x + .5), (y - .5, y - .5)]), (1, 0, [(x - .5, x + .5), (y + .5, y + .5)]),
+                            (0, -1, [(x - .5, x - .5), (y - .5, y + .5)]), (0, 1, [(x + .5, x + .5), (y - .5, y + .5)])):
+            yy, xx = y + dy, x + dx
+            if not (0 <= yy < mask.shape[0] and 0 <= xx < mask.shape[1]) or not mask[yy, xx]:
+                ax.plot(*seg, color=INK, lw=1.2)
+
+
+def pixel_sheet(r, tic_id, tmag_target, dm_max, path):
+    from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5.6))
+    ax = axes[0]
+    img = np.log10(np.clip(r["mean_image"], np.nanpercentile(r["mean_image"], 5), None))
+    ax.imshow(img, origin="lower", cmap="gray_r")
+    _outline(ax, r["aperture"])
+    _mark_stars(ax, r, dm_max, tmag_target)
+    ax.set(title=f"Sector {r['sector']}: mean image (log), aperture outlined", xlabel="Column [px]",
+           ylabel="Row [px]")
+    ax.grid(False)
+    ax.legend(loc="upper left", fontsize=7.5, frameon=True, framealpha=0.85)
+
+    ax = axes[1]
+    if "diff_image" in r:
+        diverging = LinearSegmentedColormap.from_list("div", [SERIES_2, "#f0efec", SERIES_1])
+        d = r["diff_image"] * 1e6
+        lim = np.nanmax(np.abs(d))
+        im = ax.imshow(d, origin="lower", cmap=diverging, norm=TwoSlopeNorm(0, -lim, lim))
+        fig.colorbar(im, ax=ax, fraction=0.046, label="Flux lost in transit [ppm of aperture flux]")
+        _outline(ax, r["aperture"])
+        _mark_stars(ax, r, dm_max, tmag_target)
+        sx, sy = r["source_xy"]
+        ax.add_patch(plt.Circle((sx, sy), r["source_err_px"], fill=False, ls="--", color=INK, lw=1))
+        ax.plot(sx, sy, "x", color=INK, ms=9, mew=2, label="centroid-implied source (1-sigma circle)")
+        ax.legend(loc="upper left", fontsize=7.5, frameon=True, framealpha=0.85)
+        ax.set_title(f"Difference image (out - in)   source {r['source_offset_arcsec']:.0f}\" from target, "
+                     f"{r['source_offset_sigma']:.1f} sigma")
+    else:
+        ax.text(0.5, 0.5, r.get("error", "no result"), ha="center", transform=ax.transAxes)
+    ax.set(xlabel="Column [px]")
+    ax.grid(False)
+    ny, nx = r["mean_image"].shape
+    for a in axes:
+        a.set_xlim(-0.5, nx - 0.5)
+        a.set_ylim(-0.5, ny - 0.5)
+    fig.suptitle(f"TIC {tic_id}: pixel-level vetting, sector {r['sector']} ({r.get('n_transits', 0)} transits)",
+                 x=0.01, ha="left", fontsize=12, color=INK)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=110, bbox_inches="tight")
+    plt.close(fig)

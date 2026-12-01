@@ -91,3 +91,35 @@ def test_duration_physics():
     assert duration_too_long(0.28, 0.9, 0.3)
     # ...but the ~1.1-hour transit Kepler's law predicts at 2.6 days is fine.
     assert not duration_too_long(0.045, 2.634, 0.3)
+
+
+def _fake_tpf(dim_star, period=2.0, t0=0.5, dur=0.08, depth=0.3, seed=0):
+    """11x11 cutout, target at (5, 5) and a fainter neighbour at (6.5, 5); one of them eclipses."""
+    from types import SimpleNamespace
+    rng = np.random.default_rng(seed)
+    t = np.arange(0, 20, 10 / 1440)
+    rows, cols = np.indices((11, 11))
+    psf = lambda x, y: np.exp(-((cols - x) ** 2 + (rows - y) ** 2) / (2 * 0.7 ** 2))
+    phase = (t - t0 + period / 2) % period - period / 2
+    dip = 1 - depth * (np.abs(phase) < dur / 2)
+    f_t = 10000 * (dip if dim_star == "target" else np.ones_like(t))
+    f_n = 2000 * (dip if dim_star == "neighbour" else np.ones_like(t))
+    cube = f_t[:, None, None] * psf(5, 5) + f_n[:, None, None] * psf(6.5, 5) + 50
+    cube += rng.normal(0, 5, cube.shape)
+    q = SimpleNamespace(value=cube)
+    return SimpleNamespace(time=SimpleNamespace(value=t), flux=q, quality=np.zeros(t.size, int), sector=1), \
+        (period, t0, dur)
+
+
+def test_pixel_centroid_finds_the_eclipsing_star():
+    from tess_hunter.pixels import analyse_sector, max_delta_mag
+    tpf, (P, t0, dur) = _fake_tpf("neighbour")
+    r = analyse_sector(tpf, P, t0, dur, target_xy=(5.0, 5.0))
+    sx, sy = r["source_xy"]
+    assert abs(sx - 6.5) < 0.3 and abs(sy - 5.0) < 0.3      # points at the neighbour
+    assert r["source_offset_sigma"] > 5
+
+    tpf, (P, t0, dur) = _fake_tpf("target", depth=0.01)
+    r = analyse_sector(tpf, P, t0, dur, target_xy=(5.0, 5.0))
+    assert r["source_offset_px"] < 0.3                       # on target
+    assert abs(max_delta_mag(0.0066) - 5.4) < 0.1
