@@ -37,6 +37,7 @@ def main():
     b.add_argument("csv")
     b.add_argument("--out", default=str(RESULTS / "batch"))
     b.add_argument("--no-resume", action="store_true")
+    b.add_argument("--workers", type=int, default=6, help="stars processed in parallel (default 6)")
 
     t = sub.add_parser("targets", help="build a target list of underexplored stars")
     t.add_argument("--n", type=int, default=200)
@@ -70,7 +71,7 @@ def main():
     elif args.cmd == "batch":
         from tess_hunter.pipeline import interesting, run_batch
 
-        df = run_batch(args.csv, args.out, resume=not args.no_resume, **kw)
+        df = run_batch(args.csv, args.out, resume=not args.no_resume, workers=args.workers, **kw)
         print(f"\n{df['target'].nunique()} targets, {(df['status'] == 'error').sum()} errors; "
               f"summary: {Path(args.out) / 'summary.csv'}")
         print(f"{len(interesting(df))} new candidates pass basic vetting (run 'review' to list them)")

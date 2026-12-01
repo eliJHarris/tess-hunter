@@ -64,7 +64,15 @@ def download(target, max_sectors=None, authors=AUTHOR_PREFERENCE):
     files, author = None, None
     if manifest.exists():
         m = json.loads(manifest.read_text())
-        if all((LC_CACHE / f).exists() for f in m["files"]) and m.get("max_sectors") == max_sectors:
+        if m.get("uris") and m.get("max_sectors") == max_sectors:
+            # Planned by plan_downloads(): fetch missing files straight from MAST.
+            ok = [f for f, u in zip(m["files"], m["uris"])
+                  if (LC_CACHE / f).exists() or _fetch(u, LC_CACHE / f)]
+            if ok:
+                files, author = [LC_CACHE / f for f in ok], m["author"]
+            else:
+                manifest.unlink()  # URIs didn't resolve: fall back to a normal search
+        elif all((LC_CACHE / f).exists() for f in m["files"]) and m.get("max_sectors") == max_sectors:
             files, author = [LC_CACHE / f for f in m["files"]], m["author"]
 
     if files is None:
@@ -179,3 +187,102 @@ def star_info(tic_id):
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(info))
     return info
+
+
+# --- Fast path for batches -------------------------------------------------------
+# Per-star lightkurve searches cost several slow MAST portal requests each. For a
+# batch we instead (1) ask MAST once per few hundred stars which sectors exist,
+# (2) build each file's MAST URI from the HLSP naming convention, and (3) record
+# them in the star's manifest. download() then fetches missing files directly.
+
+MAST_DOWNLOAD = "https://mast.stsci.edu/api/v0.1/Download/file"
+
+
+def _tic16(tic):
+    return f"{int(tic):016d}"
+
+
+def hlsp_uri(author, tic, sector):
+    t = _tic16(tic)
+    parts = "/".join(t[i:i + 4] for i in range(0, 16, 4))
+    if author == "TESS-SPOC":
+        name = f"hlsp_tess-spoc_tess_phot_{t}-s{sector:04d}_tess_v1_lc.fits"
+        return f"mast:HLSP/tess-spoc/s{sector:04d}/target/{parts}/{name}"
+    if author == "QLP":
+        name = f"hlsp_qlp_tess_ffi_s{sector:04d}-{t}_tess_v01_llc.fits"
+        return f"mast:HLSP/qlp/s{sector:04d}/{parts}/{name}"
+    raise ValueError(author)
+
+
+def plan_downloads(targets, chunk=400, authors=AUTHOR_PREFERENCE):
+    """Write manifests (with download URIs) for every TIC target lacking one.
+    Returns the number of manifests written."""
+    from astroquery.mast import Observations
+
+    todo = []
+    for target in map(normalize_target, targets):
+        tic = tic_number(target)
+        if tic and not _manifest_path(target).exists():
+            todo.append(tic)
+    written = 0
+    for i in range(0, len(todo), chunk):
+        ids = todo[i:i + chunk]
+        obs = Observations.query_criteria(target_name=[str(x) for x in ids], obs_collection=["TESS", "HLSP"],
+                                          dataproduct_type="timeseries", provenance_name=list(authors))
+        by_star = {}
+        for o in obs:
+            by_star.setdefault(int(o["target_name"]), []).append(o)
+        spoc_obs = []
+        for tic, rows in by_star.items():
+            for author in authors:
+                sel = [o for o in rows if o["provenance_name"] == author
+                       and (author != "SPOC" or float(o["t_exptime"]) == 120)]
+                if sel:
+                    break
+            sectors = sorted({int(o["sequence_number"]) for o in sel})
+            if author == "SPOC":
+                spoc_obs += sel  # file names include a timestamp: need the product list
+                continue
+            uris = [hlsp_uri(author, tic, s) for s in sectors]
+            _write_manifest(f"TIC {tic}", author, uris)
+            written += 1
+        if spoc_obs:
+            from astropy.table import vstack
+
+            prods = Observations.get_product_list(vstack([o.table[o.index:o.index + 1] for o in spoc_obs]))
+            prods = prods[[str(f).endswith("_lc.fits") for f in prods["productFilename"]]]
+            per = {}
+            for p in prods:
+                tic = int(str(p["productFilename"]).split("-")[2])
+                per.setdefault(tic, []).append(str(p["dataURI"]))
+            for tic, uris in per.items():
+                _write_manifest(f"TIC {tic}", "SPOC", sorted(set(uris)))
+                written += 1
+    return written
+
+
+def _write_manifest(target, author, uris):
+    files = [f"direct/{u.rsplit('/', 1)[-1]}" for u in uris]
+    path = _manifest_path(target)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"author": author, "max_sectors": None, "files": files, "uris": uris}, indent=1))
+
+
+def _fetch(uri, dest, tries=3):
+    import requests
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    for attempt in range(tries):
+        try:
+            r = requests.get(MAST_DOWNLOAD, params={"uri": uri}, timeout=MAST_TIMEOUT_S)
+            if r.status_code == 404:
+                return False
+            r.raise_for_status()
+            tmp = dest.with_suffix(".part")
+            tmp.write_bytes(r.content)
+            tmp.rename(dest)
+            return True
+        except Exception:
+            if attempt == tries - 1:
+                raise
+            time.sleep(5 * (attempt + 1))

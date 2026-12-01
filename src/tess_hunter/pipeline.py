@@ -63,13 +63,46 @@ def _fmt(v):
     return "" if v is None else v
 
 
-def run_batch(csv_path, out_dir, resume=True, **kw):
+_WORKER = {}
+
+
+def _init_worker(known, out_dir, kw):
+    import warnings
+
+    warnings.filterwarnings("ignore")
+    _WORKER.update(known=known, out_dir=out_dir, kw=kw)
+
+
+def _safe_process(target, known=None, out_dir=None, kw=None):
+    """process_target that never raises: failures become an 'error' row."""
+    known = _WORKER.get("known") if known is None else known
+    out_dir = _WORKER.get("out_dir") if out_dir is None else out_dir
+    kw = _WORKER.get("kw", {}) if kw is None else kw
+    t_start = time.time()
+    try:
+        return target, process_target(target, out_dir, known=known, **kw), None
+    except Exception as exc:
+        row = {"target": target, "status": "error", "error": f"{type(exc).__name__}: {exc}"[:300],
+               "runtime_s": round(time.time() - t_start, 1)}
+        return target, [row], traceback.format_exc()
+
+
+def run_batch(csv_path, out_dir, resume=True, workers=1, **kw):
     """Process every TIC ID in csv_path (column 'tic_id', or the first column).
 
     Writes out_dir/summary.csv row-by-row so a crash or Ctrl-C loses nothing;
     with resume=True, targets already in the summary are skipped on rerun.
     Failures (no data, MAST timeouts, ...) are recorded with status 'error'.
+
+    workers > 1 processes that many stars at once (separate processes, so BLS
+    runs on several cores and downloads overlap). Before starting, file locations
+    for all stars are looked up in bulk so no per-star MAST search is needed.
+    Rows are written in the order stars finish, not input order.
     """
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    from .download import plan_downloads
+
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     summary = out_dir / "summary.csv"
@@ -81,31 +114,42 @@ def run_batch(csv_path, out_dir, resume=True, **kw):
     done = set()
     if resume and summary.exists():
         done = set(pd.read_csv(summary)["target"].astype(str))
+    todo = [t for t in targets if t not in done]
     known = crossmatch.load_known()
+    if kw.get("max_sectors") is None and todo:
+        print(f"Looking up light-curve files for {len(todo)} stars in bulk...", flush=True)
+        print(f"  {plan_downloads(todo)} new download plans", flush=True)
 
     new_file = not summary.exists() or not resume
     with open(summary, "w" if new_file else "a", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=SUMMARY_COLUMNS)
         if new_file:
             writer.writeheader()
-        for n, target in enumerate(targets, 1):
-            if target in done:
-                continue
-            print(f"[{n}/{len(targets)}] {target} ... ", end="", flush=True)
-            t_start = time.time()
-            try:
-                rows = process_target(target, out_dir, known=known, **kw)
-                print(", ".join(f"P={r['period_d']:.4f}d SNR={r['snr']:.1f} {r['status']}" for r in rows))
-            except KeyboardInterrupt:
-                raise
-            except Exception as exc:
-                rows = [{"target": target, "status": "error", "error": f"{type(exc).__name__}: {exc}"[:300],
-                         "runtime_s": round(time.time() - t_start, 1)}]
-                print("ERROR", rows[0]["error"])
-                (out_dir / "errors.log").open("a").write(f"--- {target}\n{traceback.format_exc()}\n")
+
+        def record(n, target, rows, tb):
+            if tb:
+                print(f"[{n}/{len(todo)}] {target} ERROR {rows[0]['error']}", flush=True)
+                (out_dir / "errors.log").open("a").write(f"--- {target}\n{tb}\n")
+            else:
+                print(f"[{n}/{len(todo)}] {target} " + ", ".join(
+                    f"P={r['period_d']:.4f}d SNR={r['snr']:.1f} {r['status']}" for r in rows), flush=True)
             for r in rows:
                 writer.writerow({k: _fmt(r.get(k)) for k in SUMMARY_COLUMNS})
             fh.flush()
+
+        if workers <= 1:
+            for n, target in enumerate(todo, 1):
+                record(n, *_safe_process(target, known, out_dir, kw))
+        else:
+            with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker,
+                                     initargs=(known, out_dir, kw)) as pool:
+                futures = [pool.submit(_safe_process, t) for t in todo]
+                try:
+                    for n, fut in enumerate(as_completed(futures), 1):
+                        record(n, *fut.result())
+                except KeyboardInterrupt:
+                    pool.shutdown(cancel_futures=True)
+                    raise
     return pd.read_csv(summary)
 
 
