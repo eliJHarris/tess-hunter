@@ -53,31 +53,73 @@ def in_transit(time, period, t0, duration, factor=1.5):
     return np.abs(phase) < 0.5 * factor * duration
 
 
-def bls_search(flat, min_period=0.5, max_period=None, durations=DEFAULT_DURATIONS, oversample=3):
+def _local_maxima(power, k):
+    """Indices of the k highest local maxima of the periodogram."""
+    p = np.nan_to_num(power, nan=-np.inf)
+    peaks = np.where((p[1:-1] >= p[:-2]) & (p[1:-1] >= p[2:]))[0] + 1
+    return peaks[np.argsort(p[peaks])[::-1][:k]]
+
+
+def bls_search(flat, min_period=0.5, max_period=None, durations=DEFAULT_DURATIONS, oversample=3,
+               max_grid=50_000, n_refine=25, min_transits=2):
+    """BLS over a period grid; returns the best Signal with >= min_transits observed.
+
+    Laptop trick for sectors years apart: the drift criterion can demand millions
+    of trial periods. Then we search a coarse grid of max_grid periods (each sector
+    still lines up internally, so real signals still make peaks), and re-search a
+    fine grid around the n_refine strongest coarse peaks.
+    """
     t = values(flat.time)
     y = values(flat.flux)
     # Use the robust scatter as every point's uncertainty: pipeline flux_err values
     # are often mis-estimated, and this makes depth/depth_err an honest SNR.
     dy = np.full_like(y, robust_std(y))
     if max_period is None:
-        max_period = min(np.ptp(t) / 2, 30.0)  # need >= 2 transits
+        max_period = min(np.ptp(t) / 2, 30.0)
     durations = durations[durations < min_period]
-    periods = period_grid(t, min_period, max_period, durations.min(), oversample)
-
     bls = BoxLeastSquares(t, y, dy)
-    res = bls.power(periods, durations)
-    i = int(np.nanargmax(res.power))
-    P, t0, dur = res.period[i], res.transit_time[i], res.duration[i]
-    stats = bls.compute_stats(P, dur, t0)
-    power = res.power
+
+    fine = period_grid(t, min_period, max_period, durations.min(), oversample)
+    if len(fine) <= max_grid:
+        res = bls.power(fine, durations)
+        periods, power = np.asarray(res.period), np.asarray(res.power)
+        candidates = [(i, res) for i in _local_maxima(power, n_refine)]
+    else:
+        coarse = np.geomspace(min_period, max_period, max_grid)
+        res = bls.power(coarse, durations)
+        periods, power = np.asarray(res.period), np.asarray(res.power)
+        ratio = coarse[1] / coarse[0]
+        candidates = []
+        for i in _local_maxima(power, n_refine):
+            lo, hi = coarse[i] / ratio, coarse[i] * ratio
+            local = fine[(fine >= lo) & (fine <= hi)]
+            if len(local) == 0:
+                continue
+            r = bls.power(local, durations)
+            candidates.append((int(np.nanargmax(r.power)), r))
+
+    candidates.sort(key=lambda c: -c[1].power[c[0]])
+    sde_scale = (np.nanmean(power), np.nanstd(power))
+    best = None
+    for i, r in candidates:
+        P, t0, dur = r.period[i], r.transit_time[i], r.duration[i]
+        n_tr = int(np.sum(bls.compute_stats(P, dur, t0)["per_transit_count"] > 0))
+        if best is None:
+            best = (i, r, n_tr)
+        if n_tr >= min_transits:
+            best = (i, r, n_tr)
+            break
+    i, r, n_tr = best
     return Signal(
-        period=float(P), t0=float(t0), duration=float(dur),
-        depth=float(res.depth[i]), depth_err=float(res.depth_err[i]),
-        snr=float(res.depth_snr[i]),
-        sde=float((power[i] - np.nanmean(power)) / np.nanstd(power)),
-        n_transits=int(np.sum(stats["per_transit_count"] > 0)),
-        flat=flat, bls=bls, periods=np.asarray(res.period), power=np.asarray(power),
+        period=float(r.period[i]), t0=float(r.transit_time[i]), duration=float(r.duration[i]),
+        depth=float(r.depth[i]), depth_err=float(r.depth_err[i]), snr=float(r.depth_snr[i]),
+        sde=float((r.power[i] - sde_scale[0]) / sde_scale[1]), n_transits=n_tr,
+        flat=flat, bls=bls, periods=periods, power=power,
     )
+
+
+def _same_period(p1, p2, tol=0.01):
+    return any(abs(p1 / (p2 * r) - 1) < tol for r in (1, 2, 0.5, 3, 1 / 3))
 
 
 def find_signals(raw_lc, max_signals=3, min_snr=7.0, window_days=1.0, **search_kw):
@@ -107,6 +149,10 @@ def find_signals(raw_lc, max_signals=3, min_snr=7.0, window_days=1.0, **search_k
         refined = search(found_mask | in_transit(time, first.period, first.t0, first.duration))
         refined.index = k + 1
         if k > 0 and refined.snr < min_snr:
+            break
+        if any(_same_period(refined.period, s.period) for s in signals):
+            # Masking the transits didn't remove it: a smooth periodic signal
+            # (rotation, pulsation, ellipsoidal binary) rather than a transit.
             break
         signals.append(refined)
         if refined.snr < min_snr:

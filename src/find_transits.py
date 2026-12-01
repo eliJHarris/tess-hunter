@@ -77,8 +77,8 @@ def main():
         from tess_hunter.pipeline import interesting
 
         df = interesting(pd.read_csv(args.summary))
-        cols = ["target", "signal", "status", "period_d", "depth_ppm", "snr", "n_transits", "shape",
-                "rp_earth", "flags"]
+        cols = ["target", "signal", "status", "period_d", "depth_ppm", "snr", "sde", "n_transits", "shape",
+                "rp_earth", "noise_ppm", "flags"]
         print(df[cols].to_string(index=False) if len(df) else "No new candidates passing vetting.")
 
 

@@ -30,6 +30,8 @@ R_JUP_IN_R_EARTH = 11.21
 ODD_EVEN_SIGMA = 3.0
 SECONDARY_SIGMA = 3.0
 VARIABILITY_RATIO = 3.0  # raw scatter / flattened scatter, at the same cadence
+MAX_NOISE = 0.01         # 1% per-bin scatter: data quality too poor to trust
+MIN_SDE = 7.0           # periodogram peak must stand clear of the periodogram's own noise
 SHAPE_MIN_SNR = 12.0     # below this a shape fit is mostly noise
 V_SHAPE_FLAT_FRACTION = 0.2
 U_SHAPE_FLAT_FRACTION = 0.4
@@ -97,6 +99,13 @@ def vet(signal, star=None, raw_lc=None):
     if stats["harmonic_delta_log_likelihood"] > 0:
         flags.append("sinusoidal_variability")
 
+    noise = robust_std(values(signal.flat.flux))
+    if noise > MAX_NOISE:
+        flags.append("very_noisy")
+
+    if signal.sde < MIN_SDE:
+        flags.append("low_sde")
+
     if signal.n_transits < 3:
         flags.append("fewer_than_3_transits")
 
@@ -137,6 +146,7 @@ def vet(signal, star=None, raw_lc=None):
 
     return {
         "variability_ratio": var_ratio,
+        "noise_ppm": float(noise * 1e6),
         "odd_even_sigma": float(odd_even_sigma),
         "secondary_sigma": float(secondary_sigma),
         "flat_fraction": flat_fraction,

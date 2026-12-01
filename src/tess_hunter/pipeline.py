@@ -8,14 +8,14 @@ import numpy as np
 import pandas as pd
 
 from . import crossmatch
-from .download import download, normalize_target, star_info
+from .download import download, normalize_target, seed_star_info, star_info
 from .plotting import diagnostic_sheet
 from .search import find_signals
 from .vetting import vet
 
 SUMMARY_COLUMNS = [
     "target", "tic_id", "signal", "status", "period_d", "t0_btjd", "duration_h", "depth_ppm",
-    "snr", "sde", "n_transits", "odd_even_sigma", "secondary_sigma", "shape", "flat_fraction", "variability_ratio",
+    "snr", "sde", "n_transits", "odd_even_sigma", "secondary_sigma", "shape", "flat_fraction", "variability_ratio", "noise_ppm",
     "rp_earth", "flags", "match_name", "match_period", "match_ratio", "match_disposition",
     "author", "n_sectors", "tmag", "teff", "rstar", "error", "runtime_s",
 ]
@@ -40,7 +40,7 @@ def process_target(target, out_dir, known=None, max_sectors=None, max_signals=3,
             "sde": sig.sde, "n_transits": sig.n_transits, "odd_even_sigma": v["odd_even_sigma"],
             "secondary_sigma": v["secondary_sigma"], "shape": v["shape"],
             "flat_fraction": v["flat_fraction"],
-            "variability_ratio": v["variability_ratio"], "rp_earth": v["rp_earth"],
+            "variability_ratio": v["variability_ratio"], "noise_ppm": v["noise_ppm"], "rp_earth": v["rp_earth"],
             "flags": ";".join(v["flags"]),
             **{k: match[k] for k in ("match_name", "match_period", "match_ratio", "match_disposition")},
             "author": info["author"], "n_sectors": info["n_sectors"], "tmag": star.get("Tmag"),
@@ -76,6 +76,7 @@ def run_batch(csv_path, out_dir, resume=True, **kw):
     targets_df = pd.read_csv(csv_path)
     col = "tic_id" if "tic_id" in targets_df.columns else targets_df.columns[0]
     targets = [normalize_target(x) for x in targets_df[col].dropna()]
+    seed_star_info(targets_df)
 
     done = set()
     if resume and summary.exists():
@@ -109,12 +110,37 @@ def run_batch(csv_path, out_dir, resume=True, **kw):
 
 
 HARD_FLAGS = ("odd_even_mismatch", "secondary_eclipse", "v_shaped", "too_large_for_planet",
-              "partial_transits", "fewer_than_3_transits")
+              "partial_transits", "fewer_than_3_transits", "low_sde", "very_noisy")
+
+
+RECURRING_TOL = 0.005
+RECURRING_MIN_STARS = 3
+
+
+def add_recurrence(summary):
+    """Count how many different stars in this batch show (nearly) the same period.
+    Unrelated stars don't share planets, but they do share the spacecraft: a period
+    recurring across several stars points to an instrumental systematic (e.g. the
+    momentum-dump cadence or scattered light from the orbit)."""
+    df = summary.copy()
+    p = df["period_d"].to_numpy(float)
+    tic = df["target"].astype(str).to_numpy()
+    counts = []
+    for i in range(len(df)):
+        if not np.isfinite(p[i]):
+            counts.append(0)
+            continue
+        same = np.abs(p / p[i] - 1) < RECURRING_TOL
+        counts.append(len(set(tic[same])))
+    df["n_stars_same_period"] = counts
+    return df
 
 
 def interesting(summary, min_snr=7.0, hard_flags=HARD_FLAGS):
     """New signals worth eyeballing: not known, decent SNR, no hard red flags."""
+    summary = add_recurrence(summary)
     df = summary[summary["status"].isin(["new", "new_in_known_system"])].copy()
+    df = df[df["n_stars_same_period"] < RECURRING_MIN_STARS]
     df = df[df["snr"] >= min_snr]
     hard = "|".join(hard_flags)
     df = df[~df["flags"].fillna("").str.contains(hard)]

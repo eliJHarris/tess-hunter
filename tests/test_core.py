@@ -60,3 +60,24 @@ def test_crossmatch_statuses():
     # A different star 20" from TOI-1.01 with the same period: light leaking between pixels.
     assert crossmatch.match_signal(999, 3.0, ra=10.0, dec=20.0 + 20 / 3600, known=k)["status"] == "known_nearby"
     assert crossmatch.match_signal(999, 3.0, ra=80.0, dec=0.0, known=k)["status"] == "new"
+
+
+def test_recovers_planet_across_widely_separated_sectors():
+    """Two sectors ~1000 days apart forces the coarse-then-refine period search."""
+    a = synthetic_lc(period=4.1, depth=0.004, seed=1)
+    b = synthetic_lc(period=4.1, depth=0.004, seed=2)
+    shift = 4.1 * 245  # whole number of periods so the transits stay on the same ephemeris
+    b = lk.LightCurve(time=b.time.value + shift, flux=b.flux, flux_err=b.flux_err)
+    lc = lk.LightCurveCollection([a, b]).stitch()
+    sig = find_signals(lc, max_signals=1)[0]
+    assert abs(sig.period - 4.1) / 4.1 < 1e-4
+    assert sig.n_transits >= 10
+
+
+def test_recurring_period_is_excluded():
+    from tess_hunter.pipeline import interesting
+    base = {"status": "new", "snr": 10.0, "flags": "", "signal": 1}
+    rows = [{**base, "target": f"TIC {i}", "period_d": 0.7293 * (1 + 0.001 * i)} for i in range(3)]
+    rows.append({**base, "target": "TIC 99", "period_d": 5.0})
+    out = interesting(pd.DataFrame(rows))
+    assert list(out["target"]) == ["TIC 99"]

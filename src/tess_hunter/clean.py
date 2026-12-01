@@ -18,7 +18,14 @@ def clean(lc, window_days=1.0, mask=None, bin_minutes=10, sigma_upper=4.0):
     """
     cadence = np.nanmedian(np.diff(lc.time.value))
     window = max(int(window_days / cadence) | 1, 5)  # savgol needs an odd length
-    flat = lc.flatten(window_length=window, mask=mask)
+    if mask is not None and np.mean(mask) > 0.5:
+        mask = None  # masking most of the data leaves the trend fit nothing to fit
+    try:
+        flat = lc.flatten(window_length=window, mask=mask)
+    except ValueError:
+        if mask is None:
+            raise
+        flat = lc.flatten(window_length=window)  # a segment was entirely masked
     flat = flat.remove_outliers(sigma_upper=sigma_upper, sigma_lower=np.inf)
     if bin_minutes and cadence < 0.9 * bin_minutes / 1440:
         flat = flat.bin(time_bin_size=bin_minutes / 1440)

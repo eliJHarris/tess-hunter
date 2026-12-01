@@ -85,12 +85,16 @@ def download(target, max_sectors=None, authors=AUTHOR_PREFERENCE):
             "author": author, "max_sectors": max_sectors,
             "files": [str(lk_path_relative(f)) for f in files],
         }, indent=1))
-        lcs = list(lcc)
-    else:
-        lcs = [lk.read(str(f)) for f in files]
-
+    # Read every file the same way (fresh download or cache), with the right flux column.
+    paths = [str(f) if str(f).startswith("/") else str(LC_CACHE / f) for f in files]
+    lcs = [_quality_filter(lk.read(p, **_read_kwargs(author, p)), author) for p in paths]
     # stitch() normalises each sector to median 1 before joining them.
     lc = lk.LightCurveCollection(lcs).stitch().remove_nans()
+    # Nothing we are looking for changes the flux by >50%; such points are
+    # scattered light or bad cadences.
+    lc = lc[np.abs(lc.flux.value - 1) < 0.5]
+    if len(lc) < 100:
+        raise ValueError(f"too few good cadences for {target} ({len(lc)})")
     sectors = sorted({int(x.meta.get("SECTOR", -1)) for x in lcs})
     info = {
         "target": target,
@@ -102,10 +106,51 @@ def download(target, max_sectors=None, authors=AUTHOR_PREFERENCE):
     return lc, info
 
 
+def _read_kwargs(author, path):
+    """QLP's default column in lightkurve is raw SAP flux (scattered light and all).
+    QLP's own detrended flux is KSPSAP_FLUX in older files and DET_FLUX in newer ones."""
+    if author != "QLP":
+        return {}
+    from astropy.io import fits
+
+    with fits.open(path) as hdul:
+        names = {n.lower() for n in hdul[1].columns.names}
+    for col in ("kspsap_flux", "det_flux"):
+        if col in names:
+            return {"flux_column": col, "flux_err_column": col + "_err"}
+    return {}
+
+
+def _quality_filter(lc, author):
+    """QLP uses its own quality bits (e.g. 2^30 = bad, plus scattered-light flags)
+    that lightkurve's default mask ignores, and its default flux is raw SAP flux.
+    Keep only cadences with quality == 0 for QLP."""
+    if author == "QLP":
+        lc = lc[np.asarray(lc.quality) == 0]
+    return lc
+
+
 def lk_path_relative(path):
     from pathlib import Path
 
     return Path(path).resolve().relative_to(LC_CACHE.resolve())
+
+
+STAR_KEYS = ("ra", "dec", "Tmag", "Teff", "rad", "mass", "d", "contratio")
+
+
+def seed_star_info(df):
+    """Pre-fill the TIC cache from a table that already has TIC columns (e.g. a target
+    list built by targets.py), saving one slow MAST query per star."""
+    if not {"tic_id", "rad", "ra", "dec"} <= set(df.columns):
+        return
+    out = CATALOG_CACHE / "tic"
+    out.mkdir(parents=True, exist_ok=True)
+    for _, r in df.iterrows():
+        path = out / f"{int(r['tic_id'])}.json"
+        if not path.exists():
+            info = {k: (None if k not in r or not np.isfinite(r[k]) else float(r[k])) for k in STAR_KEYS}
+            path.write_text(json.dumps(info))
 
 
 def star_info(tic_id):
@@ -120,7 +165,7 @@ def star_info(tic_id):
     info = {}
     if len(t):
         r = t[0]
-        for key in ("ra", "dec", "Tmag", "Teff", "rad", "mass", "d", "contratio"):
+        for key in STAR_KEYS:
             v = r[key]
             info[key] = None if np.ma.is_masked(v) or not np.isfinite(float(v)) else float(v)
     cache.parent.mkdir(parents=True, exist_ok=True)

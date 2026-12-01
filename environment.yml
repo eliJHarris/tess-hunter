@@ -13,3 +13,4 @@ dependencies:
   - lightkurve
   - jupyterlab
   - pip
+  # TODO(gpu, later): CUDA PyTorch via pip, see README "TODO" section.
