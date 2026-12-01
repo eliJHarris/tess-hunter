@@ -18,6 +18,14 @@ from .paths import CATALOG_CACHE, LC_CACHE
 
 AUTHOR_PREFERENCE = ("SPOC", "TESS-SPOC", "QLP")
 
+# MAST occasionally accepts a request and never answers. astroquery's default timeout
+# is 10 minutes, which can stall a batch for half an hour across retries.
+from astroquery.mast import Observations as _Obs, conf as _mast_conf  # noqa: E402
+
+MAST_TIMEOUT_S = 120
+_mast_conf.timeout = MAST_TIMEOUT_S
+_Obs._portal_api_connection.TIMEOUT = MAST_TIMEOUT_S  # read once at import, so set it directly
+
 
 def normalize_target(target):
     """'TIC 123', 'tic123', 123 -> 'TIC 123'. Anything else (e.g. 'WASP-126') passes through."""
