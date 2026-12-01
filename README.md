@@ -45,8 +45,13 @@ python src/find_transits.py single "WASP-126" --max-sectors 3
 # Build ~200 underexplored targets (cool dwarfs, 1-3 sectors, not TOIs; ~8 min first time)
 python src/find_transits.py targets --n 200
 
-# Search them (resumable: rerun the same command after an interruption)
-python src/find_transits.py batch targets/first_200.csv --out results/run1
+# A fainter, less-searched sample: Tmag 13.5-16 M dwarfs within 100 pc, newest sectors first
+python src/find_transits.py targets --n 1000 --tmag 13.5 16 --dmax 100 --max-sectors 8 \
+    --recent-sector 92 --exclude targets/first_200.csv --out targets/faint_1000.csv
+
+# Search them (resumable: rerun the same command after an interruption).
+# 6 stars at a time by default; file locations are looked up in bulk first.
+python src/find_transits.py batch targets/first_200.csv --out results/run1 --workers 6
 
 # List new signals that survive vetting
 python src/find_transits.py review results/run1/summary.csv

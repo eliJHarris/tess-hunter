@@ -43,6 +43,13 @@ def main():
     t.add_argument("--n", type=int, default=200)
     t.add_argument("--out", default=str(TARGETS / "first_200.csv"))
     t.add_argument("--max-sectors", type=int, default=3)
+    t.add_argument("--min-sectors", type=int, default=1)
+    t.add_argument("--tmag", type=float, nargs=2, default=(10.5, 13.5), metavar=("BRIGHT", "FAINT"))
+    t.add_argument("--dmax", type=float, default=60, help="max distance [pc]")
+    t.add_argument("--max-contratio", type=float, default=0.2)
+    t.add_argument("--recent-sector", type=int, default=None,
+                   help="rank stars observed in this sector or later first")
+    t.add_argument("--exclude", nargs="*", default=[], help="target CSVs already searched")
 
     r = sub.add_parser("review", help="list new candidates worth a look in a summary")
     r.add_argument("summary")
@@ -78,7 +85,10 @@ def main():
     elif args.cmd == "targets":
         from tess_hunter.targets import build_target_list
 
-        df = build_target_list(n=args.n, max_sectors=args.max_sectors, out=args.out)
+        df = build_target_list(n=args.n, max_sectors=args.max_sectors, min_sectors=args.min_sectors,
+                               out=args.out, tmag=tuple(args.tmag), dmax=args.dmax,
+                               max_contratio=args.max_contratio, recent_sector=args.recent_sector,
+                               exclude=args.exclude)
         print(df.head(10).to_string(index=False))
         print(f"... {len(df)} targets written to {args.out}")
     elif args.cmd == "review":

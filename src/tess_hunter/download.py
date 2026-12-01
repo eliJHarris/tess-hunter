@@ -109,6 +109,13 @@ def download(target, max_sectors=None, authors=AUTHOR_PREFERENCE):
     # Nothing we are looking for changes the flux by >50%; such points are
     # scattered light or bad cadences.
     lc = lc[np.abs(lc.flux.value - 1) < 0.5]
+    # Some products overlap in time (e.g. TESS-SPOC's short "s1751" light curves);
+    # keep only the first copy of any cadence so no data point counts twice.
+    t = np.asarray(lc.time.value, float)
+    order = np.argsort(t, kind="stable")
+    lc = lc[order]
+    keep = np.concatenate([[True], np.diff(t[order]) > 1e-5])  # ~1 s
+    lc = lc[keep]
     if len(lc) < 100:
         raise ValueError(f"too few good cadences for {target} ({len(lc)})")
     sectors = sorted({int(x.meta.get("SECTOR", -1)) for x in lcs})
