@@ -33,6 +33,10 @@ from .paths import CATALOG_CACHE, LC_CACHE
 
 PIXEL_ARCSEC = 21.0
 CENTROID_RADIUS_PX = 3.0
+# Transit-to-transit scatter misses systematics shared by every transit (pointing
+# drift, pixel response). Calibrated on WASP-126 b, a confirmed on-target planet,
+# which showed up to 3.7" (0.18 px) apparent offsets in TESScut sectors 1-2.
+SYSTEMATIC_FLOOR_PX = 0.2
 TESS_EPOCH_ZERO_JD = 2457000.0
 
 
@@ -174,7 +178,7 @@ def analyse_sector(tpf, period, t0, duration, target_xy, depth_hint=None):
     # with d the depth in the centroid window.
     d = wdepth if wdepth > 0 else np.nan
     src_x, src_y = cx_out - dcx / d, cy_out - dcy / d
-    src_err = np.hypot(dcx_err, dcy_err) / d  # dominated by the centroid scatter
+    src_err = np.hypot(np.hypot(dcx_err, dcy_err) / d, SYSTEMATIC_FLOOR_PX)
     offset_px = float(np.hypot(src_x - tx, src_y - ty))
 
     diff = np.mean(diff_images, axis=0)

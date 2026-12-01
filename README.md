@@ -58,8 +58,10 @@ python src/find_transits.py pixels results/run1/summary.csv "TIC 91231965" --sec
 The pixel check asks whether the dip is really on your star. A TESS pixel is
 21" wide, so a faint eclipsing binary nearby can mimic a planet. It measures
 where light goes missing (centroid shift and difference image) and lists the
-neighbors bright enough to cause the depth at all. It can't rule out companions
-closer than ~10"; that needs Gaia RUWE and high-resolution imaging.
+neighbors bright enough to cause the depth at all. Calibrated on WASP-126 b (on
+target) and TOI-1808.01 (true source 5" away), it can't resolve sources closer
+than ~15-20" to the target. TOI-1808's neighbor was NOT detectable. Closer
+companions need Gaia RUWE and high-resolution imaging.
 
 Outputs: `results/<run>/summary.csv` (one row per signal),
 `results/<run>/plots/*.png` (one diagnostic sheet per signal),
@@ -151,5 +153,4 @@ candidates.
   Watch out for label noise (PC is not a label) and leakage (split by star).
 - [ ] Per-transit plots and a sector-by-sector consistency check.
 - [ ] Gaia DR3 RUWE check for unresolved companions (archive was down 2026-12-01).
-- [ ] Positive-control calibration of `pixels` on an on-target planet (WASP-126 cutouts timed out).
 - [ ] Notebook walking through one star step by step.
