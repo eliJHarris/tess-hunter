@@ -137,9 +137,26 @@ def add_recurrence(summary):
     return df
 
 
+def recheck_known(summary, known=None):
+    """Re-run the cross-match on a saved summary, so catalogue updates (new TOIs,
+    CTOIs, planets) are applied without re-running the search."""
+    df = summary.copy()
+    if not {"tic_id", "period_d"} <= set(df.columns):
+        return df
+    known = crossmatch.load_known() if known is None else known
+    for i, r in df.iterrows():
+        if r.get("status") in ("new", "new_in_known_system") and np.isfinite(r["period_d"]):
+            m = crossmatch.match_signal(int(r["tic_id"]), r["period_d"], known=known)
+            if m["status"] != "new":
+                for k, v in m.items():
+                    df.at[i, k] = v
+    return df
+
+
 def interesting(summary, min_snr=7.0, hard_flags=HARD_FLAGS):
     """New signals worth eyeballing: not known, decent SNR, no hard red flags."""
     summary = add_recurrence(summary)
+    summary = recheck_known(summary)
     # Recompute physics checks from the table, so older summaries benefit from new rules.
     if {"duration_h", "rstar"} <= set(summary.columns):
         too_long = [duration_too_long(d / 24, p, r) for d, p, r in

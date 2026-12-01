@@ -92,7 +92,7 @@ notebooks/                exploration
 
 | column | meaning |
 |---|---|
-| `status` | `known` (matches a TOI or planet on this star, including period aliases), `known_nearby` (a neighbour within 3 TESS pixels has this period: contamination), `new_in_known_system` (star has a TOI or planet at a *different* period: possible extra planet), `new` |
+| `status` | `known` (matches a TOI, community TOI (CTOI) or planet on this star, including period aliases), `known_nearby` (a neighbour within 3 TESS pixels has this period: contamination), `new_in_known_system` (star has a TOI or planet at a *different* period: possible extra planet), `new` |
 | `period_d`, `t0_btjd`, `duration_h`, `depth_ppm` | BLS best box. BTJD = BJD − 2457000 |
 | `snr` | depth / uncertainty. Official searches use about 7.1 |
 | `sde` | how far the periodogram peak stands above the rest |

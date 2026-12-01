@@ -3,6 +3,8 @@
 * ExoFOP TOI list: every signal the TESS team has flagged, with its follow-up
   disposition (PC = planet candidate, CP/KP = confirmed/known planet,
   FP = false positive, FA = false alarm, APC = ambiguous PC).
+* ExoFOP CTOI list: Community TOIs, candidates reported by people outside the
+  TESS team (professional searches and citizen scientists).
 * NASA Exoplanet Archive "pscomppars": confirmed planets from all surveys.
 
 Match statuses, in priority order:
@@ -22,6 +24,7 @@ import pandas as pd
 from .paths import CATALOG_CACHE
 
 TOI_URL = "https://exofop.ipac.caltech.edu/tess/download_toi.php?sort=toi&output=csv"
+CTOI_URL = "https://exofop.ipac.caltech.edu/tess/download_ctoi.php?sort=ctoi&output=csv"
 PS_URL = ("https://exoplanetarchive.ipac.caltech.edu/TAP/sync?query="
           "select+pl_name,hostname,tic_id,pl_orbper,ra,dec+from+pscomppars&format=csv")
 ALIAS_RATIOS = (1, 2, 1 / 2, 3, 1 / 3, 3 / 2, 2 / 3)
@@ -55,6 +58,18 @@ def load_tois(**kw):
     })
 
 
+def load_ctois(**kw):
+    df = _cached_csv("exofop_ctoi.csv", CTOI_URL, **kw)
+    return pd.DataFrame({
+        "tic_id": df["TIC ID"].astype("int64"),
+        "name": "CTOI-" + df["CTOI"].astype(str),
+        "period": pd.to_numeric(df["Period (days)"], errors="coerce"),
+        "ra": pd.to_numeric(df["RA"], errors="coerce"), "dec": pd.to_numeric(df["Dec"], errors="coerce"),
+        "disposition": df["User Disposition"].fillna(""),
+        "source": "ExoFOP-CTOI",
+    })
+
+
 def load_confirmed(**kw):
     df = _cached_csv("nasa_pscomppars.csv", PS_URL, **kw)
     tic = pd.to_numeric(df["tic_id"].astype(str).str.extract(r"(\d+)")[0], errors="coerce")
@@ -69,8 +84,8 @@ def load_confirmed(**kw):
 
 
 def load_known(**kw):
-    """All known planets + TOIs in one table."""
-    return pd.concat([load_tois(**kw), load_confirmed(**kw)], ignore_index=True)
+    """All known planets, TOIs and community TOIs in one table."""
+    return pd.concat([load_tois(**kw), load_ctois(**kw), load_confirmed(**kw)], ignore_index=True)
 
 
 def known_tic_ids(known=None):

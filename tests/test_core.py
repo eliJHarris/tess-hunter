@@ -123,3 +123,11 @@ def test_pixel_centroid_finds_the_eclipsing_star():
     r = analyse_sector(tpf, P, t0, dur, target_xy=(5.0, 5.0))
     assert r["source_offset_px"] < 0.3                       # on target
     assert abs(max_delta_mag(0.0066) - 5.4) < 0.1
+
+
+def test_recheck_marks_newly_catalogued_signals_known():
+    from tess_hunter.pipeline import recheck_known
+    summary = pd.DataFrame([{"target": "TIC 100", "tic_id": 100, "period_d": 3.0, "status": "new"},
+                            {"target": "TIC 555", "tic_id": 555, "period_d": 7.0, "status": "new"}])
+    out = recheck_known(summary, known=_known())
+    assert list(out["status"]) == ["known", "new"]
