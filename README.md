@@ -58,6 +58,9 @@ python src/find_transits.py review results/run1/summary.csv
 
 # Pixel-level blend check for one signal (centroid shift + difference image)
 python src/find_transits.py pixels results/run1/summary.csv "TIC 91231965" --sectors 27 67
+
+# Gaia DR4 check: RUWE (hidden companion?) and neighbours bright enough to cause the dip
+python src/find_transits.py gaia "TIC 91231965" --depth-ppm 6245
 ```
 
 The pixel check asks whether the dip is really on your star. A TESS pixel is
@@ -85,6 +88,7 @@ src/tess_hunter/
   plotting.py             diagnostic sheet
   pipeline.py             process_target(), run_batch(), interesting()
   pixels.py               pixel-level vetting from TESScut cutouts
+  gaia.py                 Gaia DR4 RUWE / neighbour check
   targets.py              target-list builder
 tests/                    offline tests with synthetic transits
 targets/                  target lists (CSV, committed)

@@ -5,6 +5,7 @@
   python src/find_transits.py targets --n 200 --out targets/first_200.csv
   python src/find_transits.py review results/run1/summary.csv
   python src/find_transits.py pixels results/run1/summary.csv "TIC 91231965" --sectors 27 67
+  python src/find_transits.py gaia "TIC 91231965" --depth-ppm 6245
 """
 import argparse
 import sys
@@ -61,6 +62,11 @@ def main():
     px.add_argument("--sectors", type=int, nargs="*", default=None, help="default: all FFI sectors")
     px.add_argument("--out", default=str(RESULTS / "pixels"))
 
+    g = sub.add_parser("gaia", help="Gaia RUWE / neighbour check for a candidate")
+    g.add_argument("target", help='e.g. "TIC 91231965"')
+    g.add_argument("--depth-ppm", type=float, required=True, help="transit depth, to judge which neighbours matter")
+    g.add_argument("--radius", type=float, default=25.0, help="search radius [arcsec]")
+
     args = ap.parse_args()
     kw = dict(max_sectors=getattr(args, "max_sectors", None), max_signals=getattr(args, "max_signals", 3),
               min_snr=getattr(args, "min_snr", 7.0), plot=not getattr(args, "no_plots", False))
@@ -116,6 +122,25 @@ def main():
             print(suspects[["tic_id", "Tmag", "dist_to_target_px"]].round(2).to_string(index=False))
         pixels.save_json(results, Path(args.out) / f"TIC_{int(row['tic_id'])}_pixels.json")
         print(f"Sheets in {args.out}")
+
+    elif args.cmd == "gaia":
+        from tess_hunter import gaia
+        from tess_hunter.download import star_info, tic_number
+
+        tic = tic_number(args.target)
+        star = star_info(tic)
+        import pandas as pd
+        from astroquery.mast import Catalogs
+
+        t = Catalogs.query_criteria(catalog="Tic", ID=tic)
+        pmra = float(t["pmRA"][0]) if len(t) and t["pmRA"][0] is not None else 0.0
+        pmdec = float(t["pmDEC"][0]) if len(t) and t["pmDEC"][0] is not None else 0.0
+        src = gaia.query_neighbours(star["ra"], star["dec"], pmra, pmdec, radius_arcsec=args.radius)
+        summary, df = gaia.assess(src, args.depth_ppm / 1e6)
+        print(gaia.describe(summary))
+        cols = ["source_id", "sep_arcsec", "phot_g_mean_mag", "tmag", "parallax", "ruwe", "could_cause_depth"]
+        with pd.option_context("display.width", 200):
+            print(df[[c for c in cols if c in df.columns]].round(3).to_string(index=False))
 
 
 if __name__ == "__main__":

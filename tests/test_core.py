@@ -166,3 +166,20 @@ def test_clean_keeps_slow_cadence_sector_when_mixed():
     # And the injected transits in the slow sector survive.
     sig = find_signals(lk.LightCurveCollection([slow, fast]).stitch(), max_signals=1)[0]
     assert abs(sig.period - 2.7) / 2.7 < 0.002
+
+
+def test_gaia_assessment():
+    from tess_hunter.gaia import assess, tess_mag
+    # TIC 91231965: Gaia G=14.762, BP-RP=2.960 -> TIC lists Tmag 13.41.
+    assert abs(tess_mag(14.762, 16.442 - 13.482) - 13.41) < 0.2
+    src = pd.DataFrame({
+        "source_id": [1, 2, 3], "sep_arcsec": [0.01, 16.6, 8.0], "parallax": [21.6, 1.2, 2.0],
+        "phot_g_mean_mag": [14.76, 20.84, 17.0], "phot_bp_mean_mag": [16.44, 21.89, 17.8],
+        "phot_rp_mean_mag": [13.48, 20.19, 16.2], "ruwe": [0.99, 1.02, 1.0], "ipd_frac_multi_peak": [0, 0, 0]})
+    s, df = assess(src, depth=0.0066)
+    assert s["target_found"] and s["n_could_cause_depth"] == 1          # only the G=17 star
+    big = pd.DataFrame(src).assign(source_id=[6482273713266215424, 2, 3])
+    assert assess(big, depth=0.0066)[0]["source_id"] == 6482273713266215424  # no float round-off
+    assert "bright_gaia_neighbour" in s["flags"] and "high_ruwe" not in s["flags"]
+    s, _ = assess(src.iloc[:2].assign(ruwe=[2.1, 1.0]), depth=0.0066)
+    assert s["flags"] == ["high_ruwe"]
