@@ -131,3 +131,38 @@ def test_recheck_marks_newly_catalogued_signals_known():
                             {"target": "TIC 555", "tic_id": 555, "period_d": 7.0, "status": "new"}])
     out = recheck_known(summary, known=_known())
     assert list(out["status"]) == ["known", "new"]
+
+
+def test_sector_consistency_real_vs_single_sector():
+    from tess_hunter.vetting import sector_consistency
+    a = synthetic_lc(period=3.3, depth=0.004, seed=3)
+    b = synthetic_lc(period=3.3, depth=0.004, seed=4)
+    shift = 3.3 * 100
+    b2 = lk.LightCurve(time=b.time.value + shift, flux=b.flux, flux_err=b.flux_err)
+    rows, s = sector_consistency(lk.LightCurveCollection([a, b2]).stitch(), 3.3, 2001.3, 0.10)
+    assert s["n_detected"] == 2 and s["p_consistent"] > 0.01
+    # Signal only in the first sector: second sector shows nothing.
+    c = synthetic_lc(period=3.3, depth=0.0, seed=5)
+    c2 = lk.LightCurve(time=c.time.value + shift, flux=c.flux, flux_err=c.flux_err)
+    rows, s = sector_consistency(lk.LightCurveCollection([a, c2]).stitch(), 3.3, 2001.3, 0.10)
+    assert s["n_detected"] == 1 and s["p_consistent"] < 0.01
+
+
+def test_clean_keeps_slow_cadence_sector_when_mixed():
+    """A 30-min sector stitched with a 2-min sector must not be flattened to 1.0."""
+    from tess_hunter.clean import clean, values
+    slow = synthetic_lc(seed=6)
+    slow = slow[::3]                                            # 30-min cadence
+    keep = np.ones(len(slow), bool); keep[100:103] = False      # small gaps, like real data
+    keep[400:402] = False
+    slow = slow[keep]
+    fast = synthetic_lc(seed=7)
+    t = np.arange(0, 27, 2 / 1440) + 3000.0                     # 2-min cadence
+    fast = lk.LightCurve(time=t, flux=1 + np.random.default_rng(8).normal(0, 0.001, t.size),
+                         flux_err=np.full(t.size, 0.001))
+    flat = clean(lk.LightCurveCollection([slow, fast]).stitch())
+    f, tt = values(flat.flux), values(flat.time)
+    assert np.nanstd(f[tt < 2500]) > 1e-4
+    # And the injected transits in the slow sector survive.
+    sig = find_signals(lk.LightCurveCollection([slow, fast]).stitch(), max_signals=1)[0]
+    assert abs(sig.period - 2.7) / 2.7 < 0.002

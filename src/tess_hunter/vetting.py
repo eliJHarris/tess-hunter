@@ -182,3 +182,48 @@ def vet(signal, star=None, raw_lc=None):
         "shape_fit": shape_fit,
         "stats": stats,
     }
+
+
+def sector_consistency(raw_lc, period, t0, duration, gap_days=5.0, window_days=1.0):
+    """Measure the transit depth separately in each observing segment (sector).
+
+    A real transit must appear in every sector, at a consistent depth. A noise
+    pattern that only lines up when all sectors are combined usually fails this.
+    Returns one dict per segment plus a summary: chi-square p-value of the depths
+    agreeing with their weighted mean, and how many segments show a >2 sigma dip.
+    """
+    from scipy.stats import chi2
+
+    from .clean import clean
+    from .search import in_transit
+
+    t = values(raw_lc.time)
+    breaks = np.where(np.diff(t) > gap_days)[0] + 1
+    segments = np.split(np.arange(len(t)), breaks)
+    rows = []
+    for idx in segments:
+        seg = raw_lc[idx]
+        ts = values(seg.time)
+        if np.ptp(ts) < 2:
+            continue
+        flat = clean(seg, window_days=window_days, mask=in_transit(ts, period, t0, duration))
+        tf, f = values(flat.time), values(flat.flux)
+        it = in_transit(tf, period, t0, duration, factor=0.8)
+        oot = ~in_transit(tf, period, t0, duration, factor=2.0)
+        if it.sum() < 3:
+            continue
+        depth = 1 - np.nanmean(f[it]) / np.nanmedian(f[oot])
+        err = robust_std(f[oot]) / np.sqrt(it.sum())
+        rows.append({"start": float(ts.min()), "end": float(ts.max()), "n_in": int(it.sum()),
+                     "depth": float(depth), "err": float(err), "sigma": float(depth / err)})
+    if len(rows) < 2:
+        return rows, {"n_segments": len(rows), "p_consistent": np.nan, "n_detected": sum(r["sigma"] > 2 for r in rows)}
+    d = np.array([r["depth"] for r in rows])
+    e = np.array([r["err"] for r in rows])
+    w = 1 / e ** 2
+    mean = np.sum(w * d) / np.sum(w)
+    chi = np.sum(((d - mean) / e) ** 2)
+    return rows, {"n_segments": len(rows), "weighted_depth": float(mean),
+                  "p_consistent": float(chi2.sf(chi, len(rows) - 1)),
+                  "n_detected": int(sum(r["sigma"] > 2 for r in rows)),
+                  "n_negative": int(sum(r["depth"] < 0 for r in rows))}
