@@ -183,3 +183,17 @@ def test_gaia_assessment():
     assert "bright_gaia_neighbour" in s["flags"] and "high_ruwe" not in s["flags"]
     s, _ = assess(src.iloc[:2].assign(ruwe=[2.1, 1.0]), depth=0.0066)
     assert s["flags"] == ["high_ruwe"]
+
+
+def test_difference_image_peak_is_significance_not_size():
+    """A bright, NON-eclipsing star in the corner must not win the difference-image peak."""
+    from tess_hunter.pixels import analyse_sector
+    tpf, (P, t0, dur) = _fake_tpf("target", depth=0.01)
+    rng = np.random.default_rng(9)
+    rows, cols = np.indices((11, 11))
+    bright = 400000 * np.exp(-((cols - 1) ** 2 + (rows - 0) ** 2) / (2 * 0.7 ** 2))
+    noise = rng.normal(0, 1, tpf.flux.value.shape) * np.sqrt(bright)[None] * 15  # bright = noisy
+    tpf.flux.value = tpf.flux.value + bright[None] + noise
+    r = analyse_sector(tpf, P, t0, dur, target_xy=(5.0, 5.0))
+    assert r["diff_peak_offset_px"] < 1.5
+    assert r["diff_target_snr"] > 3

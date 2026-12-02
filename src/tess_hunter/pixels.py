@@ -37,6 +37,9 @@ CENTROID_RADIUS_PX = 3.0
 # drift, pixel response). Calibrated on WASP-126 b, a confirmed on-target planet,
 # which showed up to 3.7" (0.18 px) apparent offsets in TESScut sectors 1-2.
 SYSTEMATIC_FLOOR_PX = 0.2
+# With ~121 pixels in a cutout, the noisiest one reaches ~3 sigma by chance, so a
+# difference-image peak below this says nothing about where the source is.
+DIFF_PEAK_MIN_SNR = 5.0
 TESS_EPOCH_ZERO_JD = 2457000.0
 
 
@@ -182,7 +185,17 @@ def analyse_sector(tpf, period, t0, duration, target_xy, depth_hint=None):
     offset_px = float(np.hypot(src_x - tx, src_y - ty))
 
     diff = np.mean(diff_images, axis=0)
-    py, px = np.unravel_index(np.nanargmax(diff), diff.shape)
+    # Each pixel's noise in the same units. Bright pixels fluctuate more, so the
+    # LARGEST difference tends to sit on the noisiest bright star; the most
+    # SIGNIFICANT one is what points at the eclipsing source. Per-cadence noise
+    # comes from point-to-point scatter (insensitive to slow trends).
+    point_noise = 1.4826 * np.nanmedian(np.abs(np.diff(flux, axis=0)), axis=0) / np.sqrt(2)
+    n_in = int(np.sum(in_tr & np.isin(epochs, [p["epoch"] for p in per])))
+    f_ref = np.median(phot[out_tr])
+    diff_snr = diff / (point_noise * np.sqrt(1 / max(n_in, 1) + 1 / max(out_tr.sum(), 1)) / f_ref)
+    py, px = np.unravel_index(np.nanargmax(diff_snr), diff.shape)
+    ity, itx = int(round(ty)), int(round(tx))
+    target_snr = float(diff_snr[ity, itx]) if 0 <= ity < diff.shape[0] and 0 <= itx < diff.shape[1] else np.nan
 
     res.update({
         "depth": depth, "depth_err": depth_err, "depth_sigma": depth / depth_err if depth_err else np.nan,
@@ -196,7 +209,8 @@ def analyse_sector(tpf, period, t0, duration, target_xy, depth_hint=None):
         "source_xy": (float(src_x), float(src_y)), "source_err_px": float(src_err),
         "source_offset_px": offset_px, "source_offset_arcsec": offset_px * PIXEL_ARCSEC,
         "source_offset_sigma": offset_px / src_err if src_err else np.nan,
-        "diff_image": diff, "diff_peak_xy": (int(px), int(py)),
+        "diff_image": diff, "diff_snr": diff_snr, "diff_peak_xy": (int(px), int(py)),
+        "diff_peak_snr": float(diff_snr[py, px]), "diff_target_snr": target_snr,
         "diff_peak_offset_px": float(np.hypot(px - tx, py - ty)),
     })
     return res
@@ -254,12 +268,16 @@ def summarise(results, dm_max):
             f"{r['depth'] * 1e6:.0f} +/- {r['depth_err'] * 1e6:.0f} ppm ({r['depth_sigma']:.1f} sigma); "
             f"centroid shift {r['centroid_shift_sigma']:.1f} sigma; transit source "
             f"{r['source_offset_arcsec']:.1f}\" from target ({r['source_offset_sigma']:.1f} sigma); "
-            f"difference-image peak {r['diff_peak_offset_px']:.1f} px from target."
+            + (f"most significant difference-image pixel {r['diff_peak_offset_px']:.1f} px from target "
+               f"({r['diff_peak_snr']:.1f} sigma; target pixel {r['diff_target_snr']:.1f} sigma)."
+               if r["diff_peak_snr"] >= DIFF_PEAK_MIN_SNR else
+               f"no difference-image pixel stands out (max {r['diff_peak_snr']:.1f} sigma, noise level); "
+               f"target pixel {r['diff_target_snr']:+.1f} sigma.")
             + (" (Only 2 transits: error bars unreliable.)" if r.get("few_transits") else ""))
     return "\n".join(lines)
 
 
 def save_json(results, path):
     keep = ("sector", "n_transits", "depth", "depth_err", "centroid_shift_sigma", "source_offset_arcsec",
-            "source_offset_sigma", "diff_peak_offset_px", "error")
+            "source_offset_sigma", "diff_peak_offset_px", "diff_peak_snr", "diff_target_snr", "error")
     Path(path).write_text(json.dumps([{k: r[k] for k in keep if k in r} for r in results], indent=1))
