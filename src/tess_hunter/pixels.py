@@ -187,7 +187,12 @@ def analyse_sector(tpf, period, t0, duration, target_xy, depth_hint=None):
     res.update({
         "depth": depth, "depth_err": depth_err, "depth_sigma": depth / depth_err if depth_err else np.nan,
         "dcx": dcx, "dcx_err": dcx_err, "dcy": dcy, "dcy_err": dcy_err,
-        "centroid_shift_sigma": float(np.hypot(dcx / dcx_err, dcy / dcy_err) / np.sqrt(2)),
+        # Same systematic floor as the source position (a shift of floor * depth),
+        # so two transits that happen to agree can't yield an absurd significance.
+        "centroid_shift_sigma": float(np.hypot(dcx / np.hypot(dcx_err, SYSTEMATIC_FLOOR_PX * abs(wdepth)),
+                                               dcy / np.hypot(dcy_err, SYSTEMATIC_FLOOR_PX * abs(wdepth)))
+                                      / np.sqrt(2)),
+        "few_transits": len(per) < 3,
         "source_xy": (float(src_x), float(src_y)), "source_err_px": float(src_err),
         "source_offset_px": offset_px, "source_offset_arcsec": offset_px * PIXEL_ARCSEC,
         "source_offset_sigma": offset_px / src_err if src_err else np.nan,
@@ -249,7 +254,8 @@ def summarise(results, dm_max):
             f"{r['depth'] * 1e6:.0f} +/- {r['depth_err'] * 1e6:.0f} ppm ({r['depth_sigma']:.1f} sigma); "
             f"centroid shift {r['centroid_shift_sigma']:.1f} sigma; transit source "
             f"{r['source_offset_arcsec']:.1f}\" from target ({r['source_offset_sigma']:.1f} sigma); "
-            f"difference-image peak {r['diff_peak_offset_px']:.1f} px from target.")
+            f"difference-image peak {r['diff_peak_offset_px']:.1f} px from target."
+            + (" (Only 2 transits: error bars unreliable.)" if r.get("few_transits") else ""))
     return "\n".join(lines)
 
 
