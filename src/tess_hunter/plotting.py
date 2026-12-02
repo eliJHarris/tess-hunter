@@ -24,6 +24,8 @@ plt.rcParams.update({
 
 
 def _binned(x, y, nbins):
+    if len(x) == 0:
+        return np.array([]), np.array([])
     edges = np.linspace(x.min(), x.max(), nbins + 1)
     idx = np.digitize(x, edges) - 1
     xb = 0.5 * (edges[1:] + edges[:-1])

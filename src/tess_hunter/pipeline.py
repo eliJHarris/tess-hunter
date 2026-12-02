@@ -53,7 +53,10 @@ def process_target(target, out_dir, known=None, max_sectors=None, max_signals=3,
             title = (f"{info['target']}  signal {sig.index}  [{match['status']}"
                      + (f": {match['match_name']}" if match["match_name"] else "") + "]"
                      + f"   {info['author']}, {info['n_sectors']} sector(s)")
-            diagnostic_sheet(raw, sig, v, star, title, Path(out_dir) / "plots" / f"{safe}_s{sig.index}.png")
+            try:
+                diagnostic_sheet(raw, sig, v, star, title, Path(out_dir) / "plots" / f"{safe}_s{sig.index}.png")
+            except Exception as exc:  # a failed plot must not discard the search result
+                row["flags"] = ";".join(filter(None, [row["flags"], f"plot_failed:{type(exc).__name__}"]))
     return rows
 
 
